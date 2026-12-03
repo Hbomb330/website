@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import "../time-core.css";
+import { TimeCorePwa } from "../time-core-pwa";
+
+export const links = () => [{ rel: "manifest", href: "/time-core.webmanifest" }];
 
 export function meta() {
   return [
@@ -375,6 +378,7 @@ export default function TimeCore() {
             })}
           </div>
         </section>
+        <TimeCorePwa />
         <aside className="tc-help">
           <h2>Before you step away</h2>
           <ul>
