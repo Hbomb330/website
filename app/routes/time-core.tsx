@@ -25,6 +25,7 @@ type Timer = {
 const key = "hbomb-time-core-v1";
 export default function TimeCore() {
   const [now, setNow] = useState<Date | null>(null);
+  const [mode, setMode] = useState<"compact" | "normal" | "full">("normal");
   const [format, setFormat] = useState("24");
   const [style, setStyle] = useState("signal");
   const [ready, setReady] = useState(false);
@@ -43,6 +44,7 @@ export default function TimeCore() {
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(key) || "null");
+      if (["compact", "normal", "full"].includes(saved?.mode)) setMode(saved.mode);
       if (saved?.format === "12" || saved?.format === "24")
         setFormat(saved.format);
       if (["signal", "ember", "minimal"].includes(saved?.style))
@@ -67,13 +69,13 @@ export default function TimeCore() {
   useEffect(() => {
     if (!ready) return;
     try {
-      localStorage.setItem(key, JSON.stringify({ format, style }));
+      localStorage.setItem(key, JSON.stringify({ format, style, mode }));
     } catch {
       setStorageNote(
         "Local storage is unavailable; preferences last for this visit.",
       );
     }
-  }, [format, style, ready]);
+  }, [format, style, mode, ready]);
   function beep() {
     const context = audio.current;
     if (!context || context.state !== "running") {
@@ -199,6 +201,13 @@ export default function TimeCore() {
       ),
     );
   }
+  async function changeMode(next: "compact" | "normal" | "full") {
+    setMode(next);
+    try {
+      if (next === "full" && !document.fullscreenElement) await document.querySelector(".tc")?.requestFullscreen?.();
+      else if (next !== "full" && document.fullscreenElement) await document.exitFullscreen();
+    } catch { /* Full layout remains available without browser fullscreen. */ }
+  }
   const displayTime =
     now?.toLocaleTimeString(undefined, {
       hour: "2-digit",
@@ -207,7 +216,7 @@ export default function TimeCore() {
       hour12: format === "12",
     }) || "--:--:--";
   return (
-    <div className={`tc tc-${style}`}>
+    <div className={`tc tc-${style} tc-mode-${mode}`}>
       <a className="tc-skip" href="#tc-main">
         Skip to clock
       </a>
@@ -228,6 +237,9 @@ export default function TimeCore() {
             <br />
             Room to focus.
           </p>
+        </div>
+        <div className="tc-modes" role="group" aria-label="Display mode">
+          {(["compact", "normal", "full"] as const).map((item) => <button key={item} type="button" aria-pressed={mode === item} onClick={() => void changeMode(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}
         </div>
         <section className="tc-clock" aria-label="Local clock">
           <p className="tc-eyebrow">LOCAL DEVICE TIME</p>
@@ -265,6 +277,7 @@ export default function TimeCore() {
             </label>
           </div>
           {storageNote && <p>{storageNote}</p>}
+          {mode !== "normal" && <p role="status">{message} {timers.filter(t => t.end !== null).length > 0 ? `${timers.filter(t => t.end !== null).length} active countdown(s)` : ""}</p>}
         </section>
         <section className="tc-panel" aria-labelledby="timer-title">
           <div className="tc-section-title">
@@ -397,7 +410,7 @@ export default function TimeCore() {
               critical reminders.
             </li>
             <li>
-              Clock format and style are saved on this browser when storage is
+              Clock format, style and display mode are saved on this browser when storage is
               available. Timers are session-only: refreshing or leaving this
               page clears them. Reset restores the original duration and pauses
               the timer.
