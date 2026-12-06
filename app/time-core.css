@@ -302,3 +302,17 @@
     width: 100%;
   }
 }
+
+/* Desktop-inspired display modes */
+.tc-modes { display:flex; justify-content:center; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
+.tc-modes button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
+.tc-clock { container-type:inline-size; }
+.tc-digits { font-size:clamp(20px, 10cqi, 96px); }
+.tc-mode-compact .tc-header, .tc-mode-compact .tc-heading, .tc-mode-compact .tc-footer, .tc-mode-compact .tc-panel, .tc-mode-compact .tc-help, .tc-mode-compact .tc-settings,
+.tc-mode-full .tc-header, .tc-mode-full .tc-heading, .tc-mode-full .tc-footer, .tc-mode-full .tc-panel, .tc-mode-full .tc-help, .tc-mode-full .tc-settings { display:none; }
+.tc-mode-compact .tc-main { padding:8px; max-width:680px; }
+.tc-mode-compact .tc-clock { padding:12px 8px; border-radius:12px; }
+.tc-mode-full .tc-main { max-width:none; min-height:100vh; display:flex; flex-direction:column; justify-content:center; padding:12px; }
+.tc-mode-full .tc-clock { width:100%; padding:24px 8px; }
+.tc-mode-full .tc-digits { font-size:clamp(20px, 12cqi, 220px); }
+.tc:fullscreen { overflow:auto; }
