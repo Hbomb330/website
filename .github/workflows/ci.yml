@@ -18,6 +18,8 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - name: Validate Time Core PWA icons
+        run: node scripts/check-time-core-pwa.mjs
       - run: npm run check
       - name: Install Chromium for browser smoke tests
         run: npx playwright install --with-deps chromium
