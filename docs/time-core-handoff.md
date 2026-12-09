@@ -1,6 +1,8 @@
 # Time Core deployment handoff
 
-[Time Core](https://hbombrg2.com/time-core) is live on Cloudflare Worker `website`, version `439e385b-8660-4fc1-91b2-8d3dff1aa7ee`, serving 100% of production traffic. [PR #24](https://github.com/Hbomb330/website/pull/24) merged as `c50ca62` with offline cache recovery and opt-in countdown saving. The Worker’s Git integration is disconnected.
+[PR #24](https://github.com/Hbomb330/website/pull/24) merged as `c50ca62` with offline cache recovery and opt-in countdown saving. [PR #25](https://github.com/Hbomb330/website/pull/25) merged as `a09321a` with this handoff and the Windows Edge CI adjustment.
+
+[Time Core](https://hbombrg2.com/time-core) is back on Cloudflare Worker `website` version `439e385b-8660-4fc1-91b2-8d3dff1aa7ee` after the rollback. That version serves 100% of production traffic. The Worker’s Cloudflare Builds configuration is disconnected, so Git pushes do not trigger deployments through Workers Builds.
 
 ## Next manual deployment
 
