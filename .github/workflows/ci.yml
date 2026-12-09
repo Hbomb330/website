@@ -64,7 +64,17 @@ jobs:
       - name: Build app locally without deployment
         run: npm run build
       - name: Test built app in branded Windows browser
-        run: npm run test:browser -- --project=${{ matrix.browser }}
+        shell: pwsh
+        env:
+          BROWSER_CHANNEL: ${{ matrix.browser }}
+        run: |
+          # Limit Edge to one worker after runner network resource failures.
+          if ($env:BROWSER_CHANNEL -eq 'msedge') {
+            npm run test:browser -- --project=msedge --workers=1
+          } else {
+            npm run test:browser -- --project=chrome
+          }
+          exit $LASTEXITCODE
       - name: Upload browser report and failure traces
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
