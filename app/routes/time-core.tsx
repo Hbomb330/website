@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import "../time-core.css";
+import { useCountdowns, type Timer } from "../time-core-countdowns";
 import { TimeCorePwa } from "../time-core-pwa";
 
 export const links = () => [{ rel: "manifest", href: "/time-core.webmanifest" }];
@@ -14,14 +15,6 @@ export function meta() {
     },
   ];
 }
-type Timer = {
-  id: number;
-  label: string;
-  duration: number;
-  remaining: number;
-  end: number | null;
-  done: boolean;
-};
 const key = "hbomb-time-core-v1";
 export default function TimeCore() {
   const [now, setNow] = useState<Date | null>(null);
@@ -29,7 +22,8 @@ export default function TimeCore() {
   const [style, setStyle] = useState("signal");
   const [ready, setReady] = useState(false);
   const [storageNote, setStorageNote] = useState("");
-  const [timers, setTimers] = useState<Timer[]>([]);
+  const { timers, saved, storageAvailable, saveError, setSaved, changeTimers } =
+    useCountdowns();
   const [minutes, setMinutes] = useState("5");
   const [seconds, setSeconds] = useState("0");
   const [label, setLabel] = useState("");
@@ -38,8 +32,9 @@ export default function TimeCore() {
     "Sound needs a tap to enable.",
   );
   const audio = useRef<AudioContext | null>(null);
-  const notified = useRef(new Set<number>());
-  const nextId = useRef(0);
+  const priorTimers = useRef<Timer[]>([]);
+  const completing = useRef(false);
+  const nextNumber = useRef(0);
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(key) || "null");
@@ -116,24 +111,32 @@ export default function TimeCore() {
     }
   }
   useEffect(() => {
-    if (!now) return;
-    const expired = timers.filter(
-      (t) =>
-        t.end !== null && t.end <= now.getTime() && !notified.current.has(t.id),
-    );
-    if (!expired.length) return;
-    expired.forEach((t) => notified.current.add(t.id));
-    setMessage(expired.map((t) => `${t.label} finished`).join(". "));
-    beep();
-    setTimers((current) =>
-      current.map((t) =>
-        expired.some((e) => e.id === t.id)
-          ? { ...t, end: null, remaining: 0, done: true }
-          : t,
-      ),
-    );
+    if (!now || completing.current ||
+        !timers.some((timer) => timer.end !== null && timer.end <= now.getTime())) return;
+    completing.current = true;
+    const finished: string[] = [];
+    void changeTimers((current) => {
+      const time = Date.now();
+      const updated = current.map((timer) => {
+        if (timer.end === null || timer.end > time) return timer;
+        finished.push(timer.label);
+        return { ...timer, end: null, remaining: 0, done: true };
+      });
+      return finished.length ? updated : current;
+    }).then((ok) => {
+      if (!ok || !finished.length) return;
+      setMessage(finished.map((name) => `${name} finished`).join(". "));
+      if (!saved) beep();
+    }).finally(() => { completing.current = false; });
   }, [now, timers]);
-  function addTimer(event: React.FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    const previous = priorTimers.current;
+    priorTimers.current = timers;
+    if (saved && audio.current?.state === "running" && timers.some((timer) =>
+      timer.done && previous.some((old) => old.id === timer.id && old.end !== null),
+    )) beep();
+  }, [saved, timers]);
+  async function addTimer(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const m = Number(minutes),
       s = Number(seconds);
@@ -151,47 +154,45 @@ export default function TimeCore() {
       );
       return;
     }
-    if (timers.length >= 8) {
-      setMessage("Remove a timer before adding another (maximum 8).");
-      return;
-    }
     const duration = (m * 60 + s) * 1000;
-    const id = ++nextId.current;
-    setTimers((current) => [
-      ...current,
-      {
-        id,
-        label: label.trim() || `Timer ${id}`,
+    let added = false;
+    const ok = await changeTimers((current) => {
+      if (current.length >= 8) return current;
+      let name = label.trim();
+      if (!name) {
+        do { name = `Timer ${++nextNumber.current}`; }
+        while (current.some((timer) => timer.label === name));
+      }
+      added = true;
+      return [...current, {
+        id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"),
+        label: name,
         duration,
         remaining: duration,
         end: Date.now() + duration,
         done: false,
-      },
-    ]);
-    setLabel("");
+      }];
+    });
+    if (!ok) return;
+    if (!added) {
+      setMessage("Remove a timer before adding another (maximum 8).");
+      return;
+    }
+    setLabel((current) => current === label ? "" : current);
     setMessage("Timer started.");
   }
   function toggle(timer: Timer) {
-    const remaining =
-      timer.end === null
-        ? timer.remaining
-        : Math.max(0, timer.end - Date.now());
-    if (!remaining) return;
-    setTimers((current) =>
-      current.map((t) =>
-        t.id === timer.id
-          ? {
-              ...t,
-              remaining,
-              end: t.end === null ? Date.now() + remaining : null,
-            }
-          : t,
-      ),
-    );
+    void changeTimers((current) => current.map((t) => {
+      if (t.id !== timer.id || t.done || t.end !== timer.end) return t;
+      const time = Date.now();
+      const remaining = t.end === null ? t.remaining : Math.max(0, t.end - time);
+      return remaining
+        ? { ...t, remaining, end: t.end === null ? time + remaining : null }
+        : t;
+    }));
   }
   function reset(timer: Timer) {
-    notified.current.delete(timer.id);
-    setTimers((current) =>
+    void changeTimers((current) =>
       current.map((t) =>
         t.id === timer.id
           ? { ...t, remaining: t.duration, end: null, done: false }
@@ -279,6 +280,17 @@ export default function TimeCore() {
           <p className="tc-muted" role="status">
             {audioStatus}
           </p>
+          <label>
+            <input
+              type="checkbox"
+              checked={saved}
+              disabled={!storageAvailable}
+              onChange={(event) => void setSaved(event.target.checked)}
+            />{" "}
+            Save countdowns on this browser
+          </label>
+          {ready && !storageAvailable && <p className="tc-muted">Countdown saving is unavailable in this browser.</p>}
+          {saveError && <p role="status">{saveError}</p>}
           <form className="tc-form" onSubmit={addTimer}>
             <label className="tc-label-input">
               Timer name
@@ -364,10 +376,9 @@ export default function TimeCore() {
                     <button onClick={() => reset(timer)}>Reset</button>
                     <button
                       onClick={() => {
-                        setTimers((current) =>
+                        void changeTimers((current) =>
                           current.filter((t) => t.id !== timer.id),
                         );
-                        notified.current.delete(timer.id);
                       }}
                     >
                       Remove
@@ -398,9 +409,11 @@ export default function TimeCore() {
             </li>
             <li>
               Clock format and style are saved on this browser when storage is
-              available. Timers are session-only: refreshing or leaving this
-              page clears them. Reset restores the original duration and pauses
-              the timer.
+              available. Countdown saving is off by default. Turn it on to share
+              countdowns across tabs and restore them when you reopen Time Core.
+              Turning it off clears the shared copy and keeps the timers in this
+              tab for the current visit. Reset restores the original duration
+              and pauses the timer.
             </li>
           </ul>
           <p>

@@ -35,7 +35,7 @@ test('live clock, time formats, styles and saved preferences', async ({ page }) 
   await page.clock.runFor(1000);
   await expect(page.locator('time')).toHaveText('13:05:01');
   await page.getByLabel('Clock format').selectOption('12');
-  await expect(page.locator('time')).toHaveText(/01:05:01\s*PM/);
+  await expect(page.locator('time')).toHaveText(/^01:05:01\s*p\.?m\.?$/i);
   for (const style of ['ember', 'minimal', 'signal']) {
     await page.getByLabel('Visual style').selectOption(style);
     await expect(page.locator('.tc')).toHaveClass(`tc tc-${style}`);
@@ -86,6 +86,7 @@ test('countdown creation, pause, resume, running reset, completion and reuse', a
 
 test('independent timers, invalid zero duration and session-only timers', async ({ page }) => {
   await openClock(page);
+  await expect(page.getByRole('checkbox', { name: 'Save countdowns on this browser' })).not.toBeChecked();
   await addTimer(page, 'Invalid', '0');
   await expect(page.getByRole('article')).toHaveCount(0);
   await expect(page.getByText(/with a total above zero/)).toBeVisible();
@@ -97,6 +98,73 @@ test('independent timers, invalid zero duration and session-only timers', async 
   await page.reload();
   await expect(page.locator('time')).not.toHaveText('--:--:--');
   await expect(page.getByRole('article')).toHaveCount(0);
+});
+
+const saveCountdowns = (page: Page) =>
+  page.getByRole('checkbox', { name: 'Save countdowns on this browser' });
+const countdown = (page: Page, name: string) =>
+  page.getByRole('article', { name, exact: true });
+
+test('saved running, paused and expired countdowns restore after closing the tab', async ({ page, context }) => {
+  await openClock(page);
+  await saveCountdowns(page).click();
+  await expect(saveCountdowns(page)).toBeChecked();
+  await expect(await addTimer(page, 'Still running', '30')).toBeVisible();
+  const paused = await addTimer(page, 'On hold', '20');
+  await expect(paused).toBeVisible();
+  await expect(await addTimer(page, 'Expires while closed', '5')).toBeVisible();
+  await page.clock.runFor(2000);
+  await paused.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(paused.getByText('Paused · ready to resume')).toBeVisible();
+  await expect(paused.locator('.tc-count')).toHaveText('00:00:18');
+  await page.close();
+
+  const reopened = await context.newPage();
+  await reopened.clock.setSystemTime(new Date('2026-01-15T13:05:10Z'));
+  await reopened.goto('/time-core');
+  await expect(saveCountdowns(reopened)).toBeChecked();
+  await expect(countdown(reopened, 'Still running').getByText('Running', { exact: true })).toBeVisible();
+  await expect(countdown(reopened, 'Still running').locator('.tc-count')).toHaveText('00:00:20');
+  await expect(countdown(reopened, 'On hold').getByText('Paused · ready to resume')).toBeVisible();
+  await expect(countdown(reopened, 'On hold').locator('.tc-count')).toHaveText('00:00:18');
+  await expect(countdown(reopened, 'Expires while closed').getByText('Finished', { exact: true })).toBeVisible();
+  await expect(reopened.getByRole('status').filter({ hasText: 'Expires while closed finished' })).toBeVisible();
+  await expect(reopened.getByText('Sound needs a tap to enable.', { exact: true })).toBeVisible();
+  await reopened.reload();
+  await expect(countdown(reopened, 'Expires while closed').getByText('Finished', { exact: true })).toBeVisible();
+  await expect(reopened.getByRole('status').filter({ hasText: 'Expires while closed finished' })).toHaveCount(0);
+});
+
+test('saved countdowns sync simultaneous changes and turning off clears the browser copy', async ({ page, context }) => {
+  await openClock(page);
+  const second = await context.newPage();
+  await second.goto('/time-core');
+  await saveCountdowns(page).click();
+  await expect(saveCountdowns(second)).toBeChecked();
+  await Promise.all([addTimer(page, 'First tab', '30'), addTimer(second, 'Second tab', '40')]);
+  for (const tab of [page, second]) {
+    await expect(countdown(tab, 'First tab')).toBeVisible();
+    await expect(countdown(tab, 'Second tab')).toBeVisible();
+  }
+  await Promise.all([
+    countdown(page, 'Second tab').getByRole('button', { name: 'Pause', exact: true }).click(),
+    countdown(second, 'First tab').getByRole('button', { name: 'Remove', exact: true }).click(),
+  ]);
+  for (const tab of [page, second]) {
+    await expect(countdown(tab, 'First tab')).toHaveCount(0);
+    await expect(countdown(tab, 'Second tab').getByText('Paused · ready to resume')).toBeVisible();
+  }
+  await second.reload();
+  await expect(countdown(second, 'First tab')).toHaveCount(0);
+  await expect(countdown(second, 'Second tab').getByText('Paused · ready to resume')).toBeVisible();
+  await saveCountdowns(second).click();
+  await expect(saveCountdowns(second)).not.toBeChecked();
+  await expect(countdown(second, 'Second tab')).toBeVisible();
+  await expect(saveCountdowns(page)).not.toBeChecked();
+  await expect(countdown(page, 'Second tab')).toHaveCount(0);
+  await second.reload();
+  await expect(saveCountdowns(second)).not.toBeChecked();
+  await expect(countdown(second, 'Second tab')).toHaveCount(0);
 });
 
 for (const viewport of [{ width: 320, height: 720 }, { width: 600, height: 1024 }, { width: 1024, height: 600 }]) {
