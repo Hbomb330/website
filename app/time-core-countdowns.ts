@@ -9,32 +9,61 @@ export type Timer = {
   done: boolean;
 };
 
-const key = "hbomb-time-core-countdowns-v1";
-const limit = 8;
+const databaseName = "hbomb-time-core-countdowns";
+const storeName = "countdowns";
+const key = "saved";
+type SavedTimers = Timer[] | null;
+let database: Promise<IDBDatabase> | undefined;
 
-function readTimers(): Timer[] | null {
-  const raw = localStorage.getItem(key);
-  if (raw === null) return null;
-  try {
-    const timers = JSON.parse(raw);
-    if (!Array.isArray(timers) || timers.length > limit) return null;
-    const valid = timers.every((t: Timer) =>
-      t && typeof t.id === "string" &&
-      typeof t.label === "string" && t.label.length <= 40 &&
-      Number.isSafeInteger(t.duration) && t.duration > 0 && t.duration <= (1440 * 60 + 59) * 1000 &&
-      Number.isFinite(t.remaining) && t.remaining >= 0 &&
-      (t.end === null || Number.isFinite(t.end)) && typeof t.done === "boolean",
-    );
-    return valid && new Set(timers.map((t: Timer) => t.id)).size === timers.length
-      ? timers : null;
-  } catch {
-    return null;
-  }
+function openDatabase() {
+  database ??= new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(databaseName, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(storeName);
+    request.onsuccess = () => {
+      const connection = request.result;
+      connection.onversionchange = () => {
+        connection.close();
+        database = undefined;
+      };
+      resolve(connection);
+    };
+    request.onerror = () => reject(request.error);
+  });
+  return database;
+}
+
+async function savedTimers(update?: (timers: SavedTimers) => SavedTimers) {
+  const connection = await openDatabase();
+  return new Promise<{ timers: SavedTimers; changed: boolean }>((resolve, reject) => {
+    // A read/write transaction serializes the read and write across tabs.
+    const transaction = connection.transaction(storeName, update ? "readwrite" : "readonly");
+    const store = transaction.objectStore(storeName);
+    let timers: SavedTimers = null;
+    let changed = false;
+    transaction.oncomplete = () => resolve({ timers, changed });
+    transaction.onabort = () => reject(transaction.error);
+    const request = store.get(key);
+    request.onsuccess = () => {
+      try {
+        const current: SavedTimers = request.result ?? null;
+        timers = update ? update(current) : current;
+        changed = timers !== current;
+        if (changed) {
+          if (timers === null) store.delete(key);
+          else store.put(timers, key);
+        }
+      } catch (error) {
+        transaction.abort();
+        reject(error);
+      }
+    };
+  });
 }
 
 export function useCountdowns() {
   const [state, setState] = useState({ timers: [] as Timer[], saved: false });
   const current = useRef(state);
+  const channel = useRef<BroadcastChannel | null>(null);
   const [storageAvailable, setStorageAvailable] = useState(false);
   const [saveError, setSaveError] = useState("");
 
@@ -44,39 +73,40 @@ export function useCountdowns() {
   }
 
   useEffect(() => {
-    if (!navigator.locks) return;
-    function sync() {
+    if (!window.indexedDB || !window.BroadcastChannel) return;
+    let mounted = true;
+    const messages = new BroadcastChannel(databaseName);
+    channel.current = messages;
+    async function sync() {
       try {
-        const saved = readTimers();
-        if (saved) show(saved, true);
+        const { timers } = await savedTimers();
+        if (!mounted) return;
+        if (timers) show(timers, true);
         else if (current.current.saved) show([], false);
+        setStorageAvailable(true);
       } catch {
-        setSaveError("Saved countdowns are unavailable in this browser.");
+        if (mounted) setSaveError("Saved countdowns are unavailable in this browser.");
       }
     }
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === key || event.key === null) sync();
+    messages.onmessage = () => void sync();
+    void sync();
+    return () => {
+      mounted = false;
+      channel.current = null;
+      messages.close();
     };
-    window.addEventListener("storage", onStorage);
-    sync();
-    setStorageAvailable(true);
-    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   async function setSaved(enabled: boolean) {
     try {
-      await navigator.locks.request(key, () => {
-        const saved = readTimers();
-        if (enabled) {
-          const timers = saved ?? current.current.timers;
-          if (!saved) localStorage.setItem(key, JSON.stringify(timers));
-          show(timers, true);
-        } else {
-          localStorage.removeItem(key);
-          show(saved ?? current.current.timers, false);
-        }
-        setSaveError("");
+      let local = current.current.timers;
+      const { timers, changed } = await savedTimers((saved) => {
+        local = saved ?? current.current.timers;
+        return enabled ? local : null;
       });
+      show(timers ?? local, enabled);
+      if (changed) channel.current?.postMessage(null);
+      setSaveError("");
     } catch {
       setSaveError("Could not change countdown saving. Check browser storage and try again.");
     }
@@ -88,19 +118,15 @@ export function useCountdowns() {
       return true;
     }
     try {
-      return await navigator.locks.request(key, () => {
-        // Read inside the lock so a tab can only edit the latest saved list.
-        const saved = readTimers();
-        if (!saved) {
-          if (current.current.saved) show([], false);
-          return false;
-        }
-        const timers = update(saved);
-        if (timers !== saved) localStorage.setItem(key, JSON.stringify(timers));
-        show(timers, true);
-        setSaveError("");
-        return true;
-      });
+      const { timers, changed } = await savedTimers((saved) => saved && update(saved));
+      if (!timers) {
+        if (current.current.saved) show([], false);
+        return false;
+      }
+      show(timers, true);
+      if (changed) channel.current?.postMessage(null);
+      setSaveError("");
+      return true;
     } catch {
       setSaveError("Could not save countdown changes. Check browser storage and try again.");
       return false;
