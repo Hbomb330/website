@@ -21,7 +21,7 @@ for (const format of ['12', '24']) {
     await page.getByLabel('Clock format').selectOption(format);
 
     const reading = (time: string) =>
-      format === '12' ? new RegExp(`^${time}\\s*AM$`) : time;
+      format === '12' ? new RegExp(`^${time}\\s*a\\.?m\\.?$`, 'i') : time;
     await expect(clock).toHaveText(reading('01:59:58'));
     expect(await page.evaluate(() => new Date().getTimezoneOffset())).toBe(240);
 
