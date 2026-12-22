@@ -30,6 +30,7 @@ test('production Time Core prepares and launches offline', async ({page, context
   await expect(page.getByRole('status').filter({hasText: 'Offline files saved'})).toBeVisible();
   await context.setOffline(true);
   await page.reload();
+  await expect(page.getByRole('status').filter({hasText: 'Offline files saved'})).toBeVisible();
   const format = page.getByLabel('Clock format');
   await format.selectOption('12');
   await expect.poll(() => page.evaluate(() =>
@@ -42,6 +43,7 @@ test.describe('worker updates over HTTP', () => {
   let release: number;
   let script: string;
   let broken: string;
+  let pageStatus: number;
   let disconnected: boolean;
   let requestAsset: (() => void) | undefined;
   let resumeAsset: (() => void) | undefined;
@@ -49,6 +51,7 @@ test.describe('worker updates over HTTP', () => {
   test.beforeEach(async () => {
     release = 1;
     broken = '';
+    pageStatus = 200;
     disconnected = false;
     requestAsset = undefined;
     resumeAsset = undefined;
@@ -75,7 +78,7 @@ test.describe('worker updates over HTTP', () => {
       } else if (path === '/time-core-sw.js') {
         res.writeHead(200, {'Content-Type': 'text/javascript'}).end(script);
       } else if (path === '/time-core') {
-        res.writeHead(200, {'Content-Type': 'text/html'}).end(
+        res.writeHead(pageStatus, {'Content-Type': 'text/html'}).end(
           `<!doctype html><link rel="modulepreload" href="/assets/build-${release}.js">
           <title>Release ${release}</title><script type="module" src="/assets/build-${release}.js"></script>`,
         );
@@ -119,7 +122,7 @@ test.describe('worker updates over HTTP', () => {
       await cache.addAll(['/time-core', '/assets/build-1.js']);
       await caches.open('unrelated-app-v1');
       await caches.open('hbomb-time-core-v1-backup');
-      await caches.open('hbomb-time-core-v3');
+      await caches.open('hbomb-time-core-v4');
     });
   }
 
@@ -154,7 +157,7 @@ test.describe('worker updates over HTTP', () => {
     page = await reopen(page);
     await expect.poll(() => cacheNames(page)).not.toContain('hbomb-time-core-v1');
     expect(await cacheNames(page)).toEqual(expect.arrayContaining([
-      'hbomb-time-core-v2', 'unrelated-app-v1', 'hbomb-time-core-v1-backup', 'hbomb-time-core-v3',
+      'hbomb-time-core-v3', 'unrelated-app-v1', 'hbomb-time-core-v1-backup', 'hbomb-time-core-v4',
     ]));
   });
 
@@ -176,7 +179,7 @@ test.describe('worker updates over HTTP', () => {
     broken = '/assets/build-1.js';
     // Force preparation to work even if the old tab reports a removed script.
     await page.evaluate(async () => {
-      for (const name of ['hbomb-time-core-v1', 'hbomb-time-core-v2']) {
+      for (const name of ['hbomb-time-core-v1', 'hbomb-time-core-v3']) {
         await (await caches.open(name)).delete('/assets/build-1.js');
       }
     });
@@ -222,7 +225,7 @@ test.describe('worker updates over HTTP', () => {
     const update = prepare(page);
     await assetStarted;
     const saved = await page.evaluate(async () => {
-      const cache = await caches.open('hbomb-time-core-v2');
+      const cache = await caches.open('hbomb-time-core-v3');
       return (await cache.match('/time-core'))?.text();
     });
     expect(saved).toContain('<title>Release 1</title>');
@@ -251,4 +254,32 @@ test.describe('worker updates over HTTP', () => {
     await page.reload();
     await expect(page.locator('body')).toHaveText('Ready 2');
   });
+  test('migration repairs a corrupt destination before deleting the last usable cache', async ({page}) => {
+    await legacy(page);
+    await page.evaluate(async () => {
+      const cache = await caches.open('hbomb-time-core-v3');
+      await cache.put('/time-core', await fetch('/time-core'));
+      await cache.put('/assets/build-1.js', new Response('<html>bad</html>', {
+        headers: {'Content-Type': 'text/html'},
+      }));
+    });
+    await register(page, worker);
+    await expect.poll(() => page.evaluate(async () =>
+      (await navigator.serviceWorker.ready).waiting?.state)).toBe('installed');
+    page = await reopen(page);
+    await expect.poll(() => cacheNames(page)).not.toContain('hbomb-time-core-v1');
+  });
+
+  test('a server error falls back to a complete offline page but 404 stays visible', async ({page}) => {
+    await page.goto(origin + '/time-core');
+    await register(page, worker);
+    expect(await prepare(page)).toEqual({ok: true});
+    await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    pageStatus = 503;
+    expect((await page.reload())?.status()).toBe(200);
+    await expect(page.locator('body')).toHaveText('Ready 1');
+    pageStatus = 404;
+    expect((await page.reload())?.status()).toBe(404);
+  });
+
 });

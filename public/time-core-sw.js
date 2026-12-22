@@ -1,4 +1,4 @@
-const VERSION = 2;
+const VERSION = 3;
 const CACHE = `hbomb-time-core-v${VERSION}`;
 const PAGE = '/time-core';
 const STATIC = ['/time-core.webmanifest', '/icons/time-core-192.png', '/icons/time-core-512.png'];
@@ -42,28 +42,49 @@ async function offlineMatch(request) {
   return usable(migrated) ? migrated : undefined;
 }
 
+// Validate the whole offline document within one cache, not just its HTML.
+async function completePage(cache) {
+  const page = await cache.match(PAGE);
+  if (!page?.ok || page.redirected ||
+      !page.headers.get('content-type')?.includes('text/html')) return undefined;
+  const urls = pageAssets(await page.clone().text());
+  if (!urls.some(url => new URL(url).pathname.endsWith('.js'))) return undefined;
+  const responses = await Promise.all(urls.map(url => cache.match(url)));
+  if (!responses.every((response, i) => validAsset(response, urls[i]))) return undefined;
+  return {page, urls, responses};
+}
+
+async function offlinePage() {
+  const current = await caches.open(CACHE);
+  let complete = await completePage(current);
+  if (complete) return complete.page;
+  for (const name of await olderCaches()) {
+    complete = await completePage(await caches.open(name));
+    if (complete) return complete.page;
+  }
+  // A migration could have completed while checking legacy caches.
+  return (await completePage(current))?.page;
+}
+
 async function migrate() {
   const names = await olderCaches();
   if (!names.length) return;
   const current = await caches.open(CACHE);
-  const committedPage = await current.match(PAGE);
-  for (const name of names) {
-    if (committedPage) break;
-    const previous = await caches.open(name);
-    const page = await previous.match(PAGE);
-    if (!page?.ok || !page.headers.get('content-type')?.includes('text/html')) continue;
-    const urls = pageAssets(await page.clone().text());
-    if (!urls.some(url => new URL(url).pathname.endsWith('.js'))) continue;
-    const responses = await Promise.all(urls.map(url => previous.match(url)));
-    if (!responses.every((response, index) => validAsset(response, urls[index]))) continue;
-    for (const [index, url] of urls.entries()) {
-      if (!(await current.match(url))) await current.put(url, responses[index]);
+  if (!(await completePage(current))) {
+    for (const name of names) {
+      const previous = await completePage(await caches.open(name));
+      if (!previous) continue;
+      const {page, urls, responses} = previous;
+      for (const [index, url] of urls.entries()) {
+        // Repair invalid existing entries as well as missing entries.
+        if (!validAsset(await current.match(url), url)) await current.put(url, responses[index]);
+      }
+      await current.put(PAGE, page);
+      break;
     }
-    await current.put(PAGE, page);
-    break;
   }
-  // Keep the source caches readable until the page and assets have been copied.
-  if (await current.match(PAGE)) {
+  // Only remove older versions after verifying the complete replacement.
+  if (await completePage(current)) {
     for (const name of names) await caches.delete(name);
   }
 }
@@ -101,14 +122,23 @@ async function prepare(signal) {
   }
   if (signal.aborted) throw Error('Offline preparation timed out');
   await cache.put(PAGE, page);
+  if (!(await completePage(cache))) throw Error('Offline page incomplete');
   await migrate().catch(() => {});
 }
 
 // Serialize preparations so an older in-flight page cannot overwrite a newer one.
 let preparation = Promise.resolve();
 self.addEventListener('message', event => {
-  if (event.data?.type !== 'PREPARE_OFFLINE' || !event.ports[0]) return;
+  if (!event.ports[0]) return;
   const port = event.ports[0];
+  if (event.data?.type === 'CHECK_OFFLINE') {
+    event.waitUntil(offlinePage().then(
+      page => port.postMessage({ok: Boolean(page)}),
+      () => port.postMessage({ok: false}),
+    ));
+    return;
+  }
+  if (event.data?.type !== 'PREPARE_OFFLINE') return;
   const controller = new AbortController();
   // The page waits 20 seconds for a reply, including time spent in the queue.
   const timeout = setTimeout(() => controller.abort(), 18000);
@@ -126,7 +156,16 @@ self.addEventListener('fetch', event => {
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== origin) return;
   if (req.mode === 'navigate' && url.pathname === PAGE) {
-    event.respondWith(fetch(req).catch(async () => (await offlineMatch(PAGE)) || Response.error()));
+    event.respondWith((async () => {
+      let response;
+      try {
+        response = await fetch(req);
+        // Preserve normal redirects/4xx; only use offline for transient server failures.
+        if (response.status < 500) return response;
+      } catch { /* Network unavailable. */ }
+      const fallback = await offlinePage().catch(() => undefined);
+      return fallback || response || Response.error();
+    })());
   } else if (asset(url) || STATIC.includes(url.pathname)) {
     event.respondWith(offlineMatch(req).then(response => response || fetch(req)));
   }
